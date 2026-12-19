@@ -7,7 +7,7 @@ COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy app
-COPY app.py .
+COPY app.py projects.py catalog.py ./
 COPY static/ static/
 
 # Data volume for SQLite
