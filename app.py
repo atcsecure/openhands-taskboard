@@ -13,7 +13,9 @@ from pathlib import Path
 from typing import Optional, List, Set
 from contextlib import contextmanager
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect, Depends, Header, Request
+import projects
+
+from fastapi import FastAPI, Query, HTTPException, WebSocket, WebSocketDisconnect, Depends, Header, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -66,6 +68,8 @@ MENTION_PATTERN = re.compile(r'@(' + '|'.join(re.escape(a) for a in MENTIONABLE_
 OPENCLAW_GATEWAY_URL = os.getenv("OPENCLAW_GATEWAY_URL", "http://host.docker.internal:18789")
 OPENCLAW_TOKEN = os.getenv("OPENCLAW_TOKEN", "")
 TASKBOARD_API_KEY = os.getenv("TASKBOARD_API_KEY", "")
+TASKBOARD_SYNC_TOKEN = os.getenv("TASKBOARD_SYNC_TOKEN", "")
+TASKBOARD_SYNC_PROJECTS = os.getenv("TASKBOARD_SYNC_PROJECTS", "")
 OPENCLAW_ENABLED = bool(OPENCLAW_TOKEN)
 
 # Project configuration (customize in .env)
@@ -106,15 +110,40 @@ def verify_api_key(authorization: str = Header(None), x_api_key: str = Header(No
     if authorization:
         if authorization.startswith("Bearer "):
             token = authorization[7:]
-            if secrets.compare_digest(token, TASKBOARD_API_KEY):
+            if token.isascii() and secrets.compare_digest(token, TASKBOARD_API_KEY):
                 return True
     
     # Check X-API-Key header
     if x_api_key:
-        if secrets.compare_digest(x_api_key, TASKBOARD_API_KEY):
+        if x_api_key.isascii() and secrets.compare_digest(x_api_key, TASKBOARD_API_KEY):
             return True
     
     raise HTTPException(status_code=401, detail="Invalid or missing API key")
+
+def sync_scope():
+    if not TASKBOARD_SYNC_TOKEN:
+        return None
+    if not TASKBOARD_API_KEY:
+        raise RuntimeError("Set TASKBOARD_API_KEY before enabling project sync")
+    if (TASKBOARD_SYNC_TOKEN == TASKBOARD_API_KEY or
+            not re.fullmatch(r"[!-~]{1,8192}", TASKBOARD_SYNC_TOKEN)):
+        raise RuntimeError("Use a distinct printable TASKBOARD_SYNC_TOKEN")
+    if TASKBOARD_SYNC_PROJECTS == "all":
+        return "all"
+    ids = [v.strip() for v in TASKBOARD_SYNC_PROJECTS.split(",")]
+    if (len(ids) > 25000 or len(set(ids)) != len(ids)
+            or any(not re.fullmatch(r"[1-9][0-9]{0,15}", v) or int(v) > projects.MAX_ID for v in ids)):
+        raise RuntimeError("Set TASKBOARD_SYNC_PROJECTS to approved positive IDs or explicitly to all")
+    return [int(v) for v in ids]
+
+
+def interactive(request: Request):
+    auth = request.headers.get("Authorization")
+    key = request.headers.get("X-API-Key")
+    if not TASKBOARD_API_KEY and (auth or key):
+        raise HTTPException(401, "No interactive key configured")
+    return verify_api_key(auth, key)
+
 
 def verify_internal_only(request: Request):
     """Only allow requests from localhost/internal sources."""
@@ -624,9 +653,10 @@ manager = ConnectionManager()
 # DATABASE
 # =============================================================================
 
-def init_db():
-    """Initialize the database."""
+def init_db(*, before_backfill=None):
+    """Initialize the database, including legacy assignments, in one transaction."""
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         conn.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -714,6 +744,7 @@ def init_db():
                 deleted_at TEXT NOT NULL
             )
         """)
+        projects.init_projects(conn, PROJECT_NAME, before_backfill=before_backfill)
         conn.commit()
 
 @contextmanager
@@ -726,14 +757,12 @@ def get_db():
     finally:
         conn.close()
 
-def log_activity(task_id: int, action: str, agent: str = None, details: str = None):
-    """Log an activity."""
-    with get_db() as conn:
-        conn.execute(
-            "INSERT INTO activity_log (task_id, action, agent, details, timestamp) VALUES (?, ?, ?, ?, ?)",
-            (task_id, action, agent, details, datetime.now().isoformat())
-        )
-        conn.commit()
+def log_activity(conn, task_id: int, action: str, agent: str = None, details: str = None):
+    """Record a change in its originating transaction, without a second SQLite writer."""
+    conn.execute(
+        "INSERT INTO activity_log (task_id, action, agent, details, timestamp) VALUES (?, ?, ?, ?, ?)",
+        (task_id, action, agent, details, datetime.now().isoformat())
+    )
 
 # =============================================================================
 # MODELS
@@ -749,6 +778,8 @@ class TaskCreate(BaseModel):
     board: str = "tasks"
     source_file: Optional[str] = None
     source_ref: Optional[str] = None
+    project_id: projects.ID | None = None
+    epic_id: projects.ID | None = None
 
 class TaskUpdate(BaseModel):
     title: Optional[str] = None
@@ -759,6 +790,8 @@ class TaskUpdate(BaseModel):
     due_date: Optional[str] = None
     source_file: Optional[str] = None
     source_ref: Optional[str] = None
+    project_id: projects.ID | None = None
+    epic_id: projects.ID | None = None
 
 class Task(BaseModel):
     id: int
@@ -770,10 +803,24 @@ class Task(BaseModel):
     due_date: Optional[str]
     created_at: str
     updated_at: str
-    board: str
+    board: str | None
     source_file: Optional[str] = None
     source_ref: Optional[str] = None
+    project_id: projects.ID | None = None
+    epic_id: projects.ID | None = None
     working_agent: Optional[str] = None
+
+
+class ListedTask(Task):
+    open_action_items: int
+    latest_comment_at: str | None
+
+
+class TaskPage(BaseModel):
+    tasks: List[ListedTask]
+    total: int
+    limit: int
+    offset: int
 
 # =============================================================================
 # APP
@@ -809,6 +856,19 @@ class IPRestrictionMiddleware(BaseHTTPMiddleware):
     """Block requests from IPs not in the allowed list."""
     
     async def dispatch(self, request: Request, call_next):
+        # Reject sync credentials on every non-inventory route and on all mutations.
+        request.state.inventory_scope = None
+        if TASKBOARD_SYNC_TOKEN:
+            auth = request.headers.getlist("Authorization")
+            keys = request.headers.getlist("X-API-Key")
+            def matches(value):
+                return value.isascii() and secrets.compare_digest(value, TASKBOARD_SYNC_TOKEN)
+            if any(matches(v.split()[-1]) for v in auth if v.split()) or any(matches(v) for v in keys):
+                if (request.method != "GET" or len(auth) != 1 or keys
+                        or not auth[0].startswith("Bearer ") or not matches(auth[0][7:])
+                        or not re.fullmatch(r"/api/(projects|epics)(/[0-9]+)?", request.url.path)):
+                    return PlainTextResponse("Inventory token is read-only", status_code=403)
+                request.state.inventory_scope = request.app.state.sync_scope
         client_ip = request.client.host if request.client else None
         
         # Always allow localhost
@@ -831,10 +891,12 @@ class IPRestrictionMiddleware(BaseHTTPMiddleware):
         )
 
 app.add_middleware(IPRestrictionMiddleware)
+app.include_router(projects.router(get_db, manager, interactive))
 
 # Initialize DB on startup
 @app.on_event("startup")
 def startup():
+    app.state.sync_scope = sync_scope()
     init_db()
 
 # Serve static files
@@ -893,26 +955,36 @@ def get_config():
 # TASK ENDPOINTS
 # =============================================================================
 
-@app.get("/api/tasks", response_model=List[Task])
-def list_tasks(board: str = "tasks", agent: str = None, status: str = None):
-    """List all tasks with optional filters."""
+@app.get("/api/tasks", response_model=TaskPage | List[ListedTask], dependencies=[Depends(interactive)])
+def list_tasks(board: str | None = None, agent: str | None = None, status: str | None = None,
+               project_id: projects.FilterID = None, epic_id: projects.FilterID = None,
+               all_boards: bool = False, limit: int | None = Query(None, ge=1, le=1000),
+               offset: projects.Offset = 0):
+    """Keep the historical board array. An explicit limit requests a stable ID page."""
+    if board is None and not all_boards and project_id is None and epic_id is None:
+        board = "tasks"
+    filters, params = [], []
+    for name, value in (("board", board), ("agent", agent or None), ("status", status or None),
+                        ("project_id", project_id), ("epic_id", epic_id)):
+        if value is not None:
+            filters.append(f"{name} = ?")
+            params.append(value)
+    where = "WHERE " + " AND ".join(filters) if filters else ""
     with get_db() as conn:
-        query = "SELECT * FROM tasks WHERE board = ?"
-        params = [board]
-        
-        if agent:
-            query += " AND agent = ?"
-            params.append(agent)
-        if status:
-            query += " AND status = ?"
-            params.append(status)
-        
+        conn.execute("BEGIN")
+        query = f"""SELECT tasks.*,
+                    (SELECT COUNT(*) FROM action_items
+                     WHERE task_id=tasks.id AND resolved=0 AND archived=0) AS open_action_items,
+                    (SELECT MAX(created_at) FROM comments WHERE task_id=tasks.id) AS latest_comment_at
+                    FROM tasks {where}"""
+        if limit is not None:
+            total = conn.execute(f"SELECT COUNT(*) FROM tasks {where}", params).fetchone()[0]
+            rows = conn.execute(query + " ORDER BY id LIMIT ? OFFSET ?", (*params, limit, offset))
+            return {"tasks": [dict(row) for row in rows], "total": total, "limit": limit, "offset": offset}
         query += " ORDER BY CASE priority WHEN 'Critical' THEN 1 WHEN 'High' THEN 2 WHEN 'Medium' THEN 3 ELSE 4 END, created_at DESC"
-        
-        rows = conn.execute(query, params).fetchall()
-        return [dict(row) for row in rows]
+        return [dict(row) for row in conn.execute(query, params)]
 
-@app.get("/api/tasks/{task_id}", response_model=Task)
+@app.get("/api/tasks/{task_id}", response_model=Task, dependencies=[Depends(interactive)])
 def get_task(task_id: int):
     """Get a single task."""
     with get_db() as conn:
@@ -921,19 +993,24 @@ def get_task(task_id: int):
             raise HTTPException(status_code=404, detail="Task not found")
         return dict(row)
 
-@app.post("/api/tasks", response_model=Task)
+@app.post("/api/tasks", response_model=Task, dependencies=[Depends(interactive)])
 async def create_task(task: TaskCreate):
     """Create a new task."""
     now = datetime.now().isoformat()
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if {"project_id", "epic_id"} & task.model_fields_set:
+            project_id, epic_id = projects.assignment(conn, task.model_dump(exclude_unset=True))
+        else:
+            project_id, epic_id = projects.board_link(conn, task.board, PROJECT_NAME)
         cursor = conn.execute(
-            """INSERT INTO tasks (title, description, status, priority, agent, due_date, created_at, updated_at, board, source_file, source_ref)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-            (task.title, task.description, task.status, task.priority, task.agent, task.due_date, now, now, task.board, task.source_file, task.source_ref)
+            """INSERT INTO tasks (title, description, status, priority, agent, due_date, created_at, updated_at, board, source_file, source_ref, project_id, epic_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (task.title, task.description, task.status, task.priority, task.agent, task.due_date, now, now, task.board, task.source_file, task.source_ref, project_id, epic_id)
         )
-        conn.commit()
         task_id = cursor.lastrowid
-        log_activity(task_id, "created", task.agent, f"Created: {task.title}")
+        log_activity(conn, task_id, "created", task.agent, f"Created: {task.title}")
+        conn.commit()
         
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         result = dict(row)
@@ -942,10 +1019,11 @@ async def create_task(task: TaskCreate):
     await manager.broadcast({"type": "task_created", "task": result})
     return result
 
-@app.patch("/api/tasks/{task_id}", response_model=Task)
+@app.patch("/api/tasks/{task_id}", response_model=Task, dependencies=[Depends(interactive)])
 async def update_task(task_id: int, updates: TaskUpdate):
     """Update a task."""
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         # Get current task
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
@@ -965,15 +1043,23 @@ async def update_task(task_id: int, updates: TaskUpdate):
                 params.append(new_value)
                 changes.append(f"{field}: {current[field]} → {new_value}")
         
+        if {"project_id", "epic_id"} & updates.model_fields_set:
+            project_id, epic_id = projects.assignment(conn, updates.model_dump(exclude_unset=True), current)
+            for name, value in (("project_id", project_id), ("epic_id", epic_id)):
+                if current[name] != value:
+                    update_fields.append(f"{name} = ?")
+                    params.append(value)
+                    changes.append(f"{name}: {current[name]} → {value}")
+
         if update_fields:
             update_fields.append("updated_at = ?")
             params.append(datetime.now().isoformat())
             params.append(task_id)
             
             conn.execute(f"UPDATE tasks SET {', '.join(update_fields)} WHERE id = ?", params)
-            conn.commit()
             
-            log_activity(task_id, "updated", updates.agent or current["agent"], "; ".join(changes))
+            log_activity(conn, task_id, "updated", updates.agent or current["agent"], "; ".join(changes))
+            conn.commit()
         
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         result = dict(row)
@@ -982,17 +1068,18 @@ async def update_task(task_id: int, updates: TaskUpdate):
     await manager.broadcast({"type": "task_updated", "task": result})
     return result
 
-@app.delete("/api/tasks/{task_id}")
+@app.delete("/api/tasks/{task_id}", dependencies=[Depends(interactive)])
 async def delete_task(task_id: int):
     """Delete a task."""
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Task not found")
         
         conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+        log_activity(conn, task_id, "deleted", None, f"Deleted: {row['title']}")
         conn.commit()
-        log_activity(task_id, "deleted", None, f"Deleted: {row['title']}")
     
     # Broadcast to all clients
     await manager.broadcast({"type": "task_deleted", "task_id": task_id})
@@ -1002,7 +1089,7 @@ async def delete_task(task_id: int):
 # AGENT ENDPOINTS
 # =============================================================================
 
-@app.get("/api/agents/{agent}/tasks")
+@app.get("/api/agents/{agent}/tasks", dependencies=[Depends(interactive)])
 def get_agent_tasks(agent: str):
     """Get all tasks assigned to an agent."""
     with get_db() as conn:
@@ -1016,10 +1103,11 @@ def get_agent_tasks(agent: str):
 # WORK STATUS (AI Activity Indicator)
 # =============================================================================
 
-@app.post("/api/tasks/{task_id}/start-work")
+@app.post("/api/tasks/{task_id}/start-work", dependencies=[Depends(interactive)])
 async def start_work(task_id: int, agent: str):
     """Mark that an agent is actively working on a task. Auto-moves to In Progress."""
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Task not found")
@@ -1035,7 +1123,7 @@ async def start_work(task_id: int, agent: str):
                 (agent, "In Progress", now, task_id)
             )
             moved = True
-            log_activity(task_id, "status_change", agent, f"Auto-moved from {current_status} to In Progress (agent started work)")
+            log_activity(conn, task_id, "status_change", agent, f"Auto-moved from {current_status} to In Progress (agent started work)")
         else:
             conn.execute(
                 "UPDATE tasks SET working_agent = ?, updated_at = ? WHERE id = ?",
@@ -1051,7 +1139,7 @@ async def start_work(task_id: int, agent: str):
         await manager.broadcast({"type": "task_updated", "task": result})
     return {"status": "working", "task_id": task_id, "agent": agent, "moved_to": "In Progress" if moved else None}
 
-@app.post("/api/tasks/{task_id}/stop-work")
+@app.post("/api/tasks/{task_id}/stop-work", dependencies=[Depends(interactive)])
 async def stop_work(task_id: int, agent: str = None, outcome: str = None, reason: str = None):
     """Mark that an agent has stopped working on a task. 
     
@@ -1060,6 +1148,7 @@ async def stop_work(task_id: int, agent: str = None, outcome: str = None, reason
         reason: Optional - reason for the move (used for action items)
     """
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Task not found")
@@ -1097,7 +1186,7 @@ async def stop_work(task_id: int, agent: str = None, outcome: str = None, reason
                 "UPDATE tasks SET working_agent = NULL, status = ?, updated_at = ? WHERE id = ?",
                 (new_status, now, task_id)
             )
-            log_activity(task_id, "status_change", agent or "Agent", f"Auto-moved to {new_status} (agent stopped work)")
+            log_activity(conn, task_id, "status_change", agent or "Agent", f"Auto-moved to {new_status} (agent stopped work)")
         else:
             conn.execute(
                 "UPDATE tasks SET working_agent = NULL, updated_at = ? WHERE id = ?",
@@ -1121,12 +1210,13 @@ class MoveRequest(BaseModel):
     agent: str = None
     reason: str = None  # Required for Review/Blocked transitions
 
-@app.post("/api/tasks/{task_id}/move")
-async def move_task(task_id: int, status: str = None, agent: str = None, reason: str = None):
+@app.post("/api/tasks/{task_id}/move", dependencies=[Depends(interactive)])
+async def move_task(task_id: int, status: str, agent: str = None, reason: str = None):
     """Quick move task to a new status with workflow rules."""
     now = datetime.now().isoformat()
     
     with get_db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         if not row:
             raise HTTPException(status_code=404, detail="Task not found")
@@ -1143,8 +1233,7 @@ async def move_task(task_id: int, status: str = None, agent: str = None, reason:
             "UPDATE tasks SET status = ?, updated_at = ? WHERE id = ?",
             (status, now, task_id)
         )
-        conn.commit()
-        log_activity(task_id, "moved", agent, f"Moved to {status}")
+        log_activity(conn, task_id, "moved", agent, f"Moved to {status}")
         
         # AUTO-CREATE ACTION ITEMS based on transition
         action_item = None
@@ -1156,7 +1245,6 @@ async def move_task(task_id: int, status: str = None, agent: str = None, reason:
                 "INSERT INTO action_items (task_id, agent, content, item_type, created_at) VALUES (?, ?, ?, ?, ?)",
                 (task_id, agent or task["agent"], content, "completion", now)
             )
-            conn.commit()
             action_item = {
                 "id": cursor.lastrowid, "task_id": task_id, "agent": agent or task["agent"],
                 "content": content, "item_type": "completion", "resolved": 0, "created_at": now
@@ -1169,7 +1257,6 @@ async def move_task(task_id: int, status: str = None, agent: str = None, reason:
                 "INSERT INTO action_items (task_id, agent, content, item_type, created_at) VALUES (?, ?, ?, ?, ?)",
                 (task_id, agent or task["agent"], content, "blocker", now)
             )
-            conn.commit()
             action_item = {
                 "id": cursor.lastrowid, "task_id": task_id, "agent": agent or task["agent"],
                 "content": content, "item_type": "blocker", "resolved": 0, "created_at": now
@@ -1177,6 +1264,7 @@ async def move_task(task_id: int, status: str = None, agent: str = None, reason:
         
         row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
         result = dict(row)
+        conn.commit()
     
     # Broadcast updates
     await manager.broadcast({"type": "task_updated", "task": result})

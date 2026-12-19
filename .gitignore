@@ -16,3 +16,12 @@ __pycache__/
 .idea/
 
 *.personalized
+.venv/
+node_modules/
+*.db
+*.sqlite*
+*.token
+*.pem
+*.key
+/inventory.json
+/catalog-seed.json

@@ -2,8 +2,18 @@
 
 A real-time Kanban board designed for **multi-agent AI workflows** with [OpenClaw](https://github.com/openclaw/openclaw). Assign tasks to AI agents, watch them work in real-time, and collaborate through persistent chat sessions.
 
-![Task Board Preview](https://img.shields.io/badge/Status-Production_Ready-green) ![License](https://img.shields.io/badge/License-MIT-blue) ![OpenClaw](https://img.shields.io/badge/OpenClaw-Compatible-purple)
+![License](https://img.shields.io/badge/License-MIT-blue) ![OpenClaw](https://img.shields.io/badge/OpenClaw-Compatible-purple)
 
+
+## Projects and epics
+
+Organize tasks across boards, search projects and epics by name or number, and see what is blocked. [Alloyium](https://github.com/Alloyium-ai/alloyium) can read a private snapshot or refresh an approved inventory over HTTPS. Project history and Atlas handoffs stay in the workspace.
+
+![Ten tasks in the Northstar import recovery epic across five statuses](docs/taskboard-projects.png)
+
+**Upgrading an existing board?** [Preview the migration](docs/projects.md#upgrade-an-existing-board) before starting the new image. Existing IDs are preserved. If you keep a separate catalog, supply its IDs before startup assigns each unmapped board a project and epic.
+
+[Upgrade and import](docs/projects.md) · [Connect Alloyium](docs/projects.md#enable-the-https-reader) · [API contract](docs/projects.md#http-contract)
 
 https://github.com/user-attachments/assets/104ebd11-c407-4c34-b0f6-0a34027b4d8f
 
@@ -89,25 +99,25 @@ https://github.com/user-attachments/assets/fc4237c9-c4e5-437d-8638-1a51e8eb6219
 
 ### Prerequisites
 - [Docker](https://www.docker.com/get-started) & Docker Compose
-- [OpenClaw](https://github.com/openclaw/openclaw) running locally
+- [OpenClaw](https://github.com/openclaw/openclaw) is optional for agent features. Projects and epics work without a gateway.
 
 ### Installation
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/yourusername/openclaw-taskboard.git
-   cd openclaw-taskboard
+   git clone https://github.com/atcsecure/openhands-taskboard.git
+   cd openhands-taskboard
    ```
 
 2. **Configure environment**
    ```bash
    cp .env.example .env
-   # Edit .env with your OpenClaw token and generate an API key
+   # Keep .env private. Set a private interactive key before enabling sync.
    ```
 
 3. **Start the task board**
    ```bash
-   docker-compose up -d
+   docker compose up -d --build
    ```
 
 4. **Open in browser**
@@ -250,7 +260,9 @@ Copy `.env.example` to `.env` and customize:
 |----------|-------------|----------|
 | `OPENCLAW_GATEWAY_URL` | OpenClaw gateway URL | For AI features |
 | `OPENCLAW_TOKEN` | OpenClaw API token | For AI features |
-| `TASKBOARD_API_KEY` | API key for protected endpoints | Recommended |
+| `TASKBOARD_API_KEY` | Interactive key for project, epic and core task requests | Required for live sync |
+| `TASKBOARD_SYNC_TOKEN` | Separate read-only credential for Alloyium | For live sync |
+| `TASKBOARD_SYNC_PROJECTS` | Comma-separated approved project IDs, or explicitly `all` | With a sync token |
 
 #### Project Configuration
 

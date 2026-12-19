@@ -2599,6 +2599,7 @@
             position: relative;
         }
     </style>
+    <link rel="stylesheet" href="/static/projects.css">
 </head>
 <body>
     <header class="header">
@@ -2662,14 +2663,86 @@
         
         <div class="header-actions">
             <div class="agent-legend" id="agentLegend"></div>
-            <select class="filter-select" id="filterAgent">
+            <select class="filter-select" id="filterAgent" aria-label="Filter by agent">
                 <option value="">All Agents</option>
             </select>
-            <button class="btn" onclick="openNewTaskModal()">+ New Task</button>
+            <button class="btn" id="newTask" onclick="openNewTaskModal()" disabled>+ New Task</button>
             <button class="help-btn" onclick="openHelpModal()" title="Help"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg></button>
         </div>
     </header>
     
+    <section class="scope" aria-label="Projects and epics">
+        <fieldset disabled id="projectTools">
+            <button id="chooseProject" class="scope-picker" aria-haspopup="dialog">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7V5a1 1 0 0 1 1-1h5l3 3h8a1 1 0 0 1 1 1v11H3V7h9"/></svg>
+                <span><small>Project</small><strong id="projectName">Default board</strong></span>
+            </button>
+            <button id="editProject" title="Edit project" aria-label="Edit project" hidden>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m16 4 4 4M4 20l5-1L21 7l-4-4L5 15z"/></svg>
+            </button>
+            <button id="addProject" title="New project" aria-label="New project">+</button>
+        </fieldset>
+        <fieldset disabled id="epicTools">
+            <button id="chooseEpic" class="scope-picker" aria-haspopup="dialog">
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5zM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>
+                <span><small>Epic</small><strong id="epicName">All epics</strong></span>
+            </button>
+            <button id="editEpic" title="Edit epic" aria-label="Edit epic" hidden>
+                <svg aria-hidden="true" viewBox="0 0 24 24"><path d="m16 4 4 4M4 20l5-1L21 7l-4-4L5 15z"/></svg>
+            </button>
+            <button id="addEpic" title="New epic" aria-label="New epic">+</button>
+        </fieldset>
+        <span id="scopeSummary" role="status"></span>
+        <button id="scopeRetry" hidden>Retry</button>
+    </section>
+
+    <dialog class="scope-dialog" id="picker" aria-labelledby="pickerHeading">
+        <header>
+            <h2 id="pickerHeading">Projects</h2>
+            <button data-dismiss aria-label="Close list">&times;</button>
+        </header>
+        <input type="search" id="scopeSearch" aria-label="Search by name or ID" placeholder="Search by name or ID" autofocus>
+        <div id="scopeResults"></div>
+    </dialog>
+
+    <dialog class="scope-dialog" id="scopeEditor" aria-labelledby="editorHeading">
+        <form id="scopeForm">
+            <header>
+                <h2 id="editorHeading"></h2>
+                <button type="button" data-dismiss aria-label="Close editor">&times;</button>
+            </header>
+            <label id="scopeLabel" for="scopeName"></label>
+            <input required id="scopeName" autocomplete="off" autofocus>
+            <div id="epicFields" hidden>
+                <label for="parentProject">Project</label>
+                <select id="parentProject"></select>
+                <p id="moveHint" hidden>Moving this epic also moves its tasks and updates any linked board defaults.</p>
+                <label for="epicStatus">Status</label>
+                <select id="epicStatus"></select>
+                <p id="rollupHint" hidden>Tasks currently set this status. Changing it switches this epic to manual updates.</p>
+            </div>
+            <div class="scope-error" id="editorError" role="alert"></div>
+            <footer>
+                <button type="button" data-dismiss class="btn btn-secondary">Cancel</button>
+                <button type="submit" id="saveScope" class="btn"></button>
+            </footer>
+        </form>
+    </dialog>
+
+    <dialog class="scope-dialog" id="boardLogin" aria-labelledby="boardLoginTitle">
+        <form id="boardCredentials" autocomplete="off">
+            <h2 id="boardLoginTitle">Connect to Taskboard</h2>
+            <p>Use the interactive API key for this board. It stays in memory until you reload or close the tab.</p>
+            <label for="boardKey">Taskboard API key</label>
+            <input id="boardKey" type="password" required autocomplete="off" autofocus>
+            <div class="scope-error" id="loginError" role="alert"></div>
+            <footer>
+                <button type="button" data-dismiss class="btn btn-secondary">Cancel</button>
+                <button class="btn" type="submit">Connect</button>
+            </footer>
+        </form>
+    </dialog>
+
     <div class="board" id="board"></div>
     
     <!-- Command Bar Overlay -->
@@ -2720,7 +2793,7 @@
     <div class="modal-overlay" id="taskModal">
         <div class="modal" id="modalContainer">
             <div class="modal-header">
-                <input type="text" id="taskTitleInput" class="modal-title-input" required placeholder="Task title..." form="taskForm">
+                <input type="text" id="taskTitleInput" aria-label="Task title" class="modal-title-input" required placeholder="Task title..." form="taskForm">
                 <div class="modal-header-actions">
                     <button onclick="confirmDeleteTask()" title="Delete Task" id="headerDeleteBtn" class="header-delete-btn"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><line x1="10" y1="11" x2="10" y2="17"/><line x1="14" y1="11" x2="14" y2="17"/></svg></button>
                     <button onclick="saveTaskFromHeader()" title="Save Changes" id="headerSaveBtn" class="header-save-btn">
@@ -2743,6 +2816,17 @@
                             <textarea id="taskDescription" rows="3" placeholder="Add a description..."></textarea>
                         </div>
                         
+                        <div class="form-row">
+                            <div class="form-group">
+                                <label for="taskProject">Project</label>
+                                <select id="taskProject"></select>
+                            </div>
+                            <div class="form-group">
+                                <label for="taskEpic">Epic</label>
+                                <select id="taskEpic"></select>
+                            </div>
+                        </div>
+                        <div class="scope-error" id="taskSaveError" role="alert"></div>
                         <div class="form-row" style="margin-bottom: 0;">
                             <div class="form-group">
                                 <label>Status</label>
@@ -2847,12 +2931,12 @@
         </div>
     </div>
 
+    <script src="/static/projects.js"></script>
     <script>
         const API = '';
         let config = { agents: [], statuses: [], priorities: [] };
         let tasks = [];
         let comments = {}; // taskId -> comments array
-        let actionItems = {}; // taskId -> action items array
         let workingAgentsByTask = {}; // taskId -> Set of working agent names (for multi-agent display)
         let columnSortMode = {}; // status -> sort mode (latest|priority|agent|custom)
         let customSortOrder = {}; // status -> array of task IDs in custom order
@@ -2920,8 +3004,7 @@
             config = await fetch(`${API}/api/config`).then(r => r.json());
             applyBranding();
             populateSelects();
-            await loadTasks();
-            renderBoard();
+            await inventory.refresh();
             setupPasteHandler();
             setupCommandPasteHandler();
             // Pre-load sessions and chat history so it's ready when command bar opens
@@ -3000,20 +3083,22 @@
             });
         }
         
+        let taskRequest = 0;
         async function loadTasks() {
+            const request = ++taskRequest;
             const agent = document.getElementById('filterAgent').value;
-            const url = agent ? `${API}/api/tasks?agent=${agent}` : `${API}/api/tasks`;
-            tasks = await fetch(url).then(r => r.json());
-            
-            // Load comments and action items
-            for (const task of tasks) {
-                const taskComments = await fetch(`${API}/api/tasks/${task.id}/comments`).then(r => r.json());
-                comments[task.id] = taskComments;
-                const taskActionItems = await fetch(`${API}/api/tasks/${task.id}/action-items`).then(r => r.json());
-                actionItems[task.id] = taskActionItems;
+            try {
+                const list = await inventory.listTasks(agent);
+                if (request !== taskRequest) return;
+                tasks = list;
+                inventory.summary(tasks);
+            } catch (error) {
+                if (request !== taskRequest) return;
+                tasks = [];
+                inventory.loadError(error);
             }
         }
-        
+
         function renderBoard() {
             const board = document.getElementById('board');
             board.innerHTML = '';
@@ -3063,16 +3148,12 @@
                     break;
                     
                 case 'latest':
-                    // Sort by most recent comment or updated_at
-                    sorted.sort((a, b) => {
-                        const aComments = comments[a.id] || [];
-                        const bComments = comments[b.id] || [];
-                        const aLatest = aComments.length > 0 ? aComments[aComments.length - 1].created_at : a.updated_at;
-                        const bLatest = bComments.length > 0 ? bComments[bComments.length - 1].created_at : b.updated_at;
-                        return new Date(bLatest) - new Date(aLatest); // Descending (newest first)
-                    });
+                    // The board only needs timestamps, not the entire chat history.
+                    sorted.sort((a, b) =>
+                        new Date(b.latest_comment_at || b.updated_at) - new Date(a.latest_comment_at || a.updated_at)
+                    );
                     break;
-                    
+
                 case 'agent':
                     sorted.sort((a, b) => (a.agent || '').localeCompare(b.agent || ''));
                     break;
@@ -3105,8 +3186,7 @@
         }
         
         function renderCard(task) {
-            const taskActionItems = actionItems[task.id] || [];
-            const openCount = taskActionItems.filter(item => !item.resolved).length;
+            const openCount = task.open_action_items || 0;
             const bubbleHtml = openCount > 0 ? `<div class="notification-bubble">${openCount}</div>` : '';
             
             // Get working agents from local tracking OR backend fallback
@@ -3121,7 +3201,8 @@
                 : '';
             
             return `
-                <div class="card" 
+                <div class="card" role="button" tabindex="0"
+                     onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openEditTaskModal(${task.id}); }"
                      draggable="true" 
                      ondragstart="handleDragStart(event, ${task.id})"
                      ondragend="handleDragEnd(event)"
@@ -3131,6 +3212,7 @@
                     ${bubbleHtml}
                     ${aiWorkingHtml}
                     <div class="card-title">${escapeHtml(task.title)}</div>
+                    <div class="card-scope">${escapeHtml(inventory.cardLabel(task))}</div>
                     <div class="card-meta">
                         <span class="tag priority-${task.priority}">${task.priority}</span>
                         <span class="tag agent-${task.agent.replace(/\s+/g, '-')}">${task.agent}</span>
@@ -3209,9 +3291,12 @@
                 renderBoard();
             } else {
                 // Moving to different column - use API
-                await fetch(`${API}/api/tasks/${draggedTaskId}/move?status=${encodeURIComponent(newStatus)}&agent=User`, { method: 'POST' });
-                await loadTasks();
-                renderBoard();
+                try {
+                    await inventory.moveTask(draggedTaskId, newStatus);
+                    await inventory.refresh();
+                } catch (error) {
+                    inventory.loadError(error);
+                }
             }
         }
         
@@ -3258,9 +3343,12 @@
                 renderBoard();
             } else {
                 // Moving to different column via card drop
-                await fetch(`${API}/api/tasks/${draggedTaskId}/move?status=${encodeURIComponent(newStatus)}&agent=User`, { method: 'POST' });
-                await loadTasks();
-                renderBoard();
+                try {
+                    await inventory.moveTask(draggedTaskId, newStatus);
+                    await inventory.refresh();
+                } catch (error) {
+                    inventory.loadError(error);
+                }
             }
         }
         
@@ -3274,6 +3362,7 @@
             document.getElementById('taskPriority').value = 'Medium';
             document.getElementById('taskAgent').value = 'Unassigned';
             document.getElementById('taskDueDate').value = '';
+            inventory.taskFields();
             
             // Hide elements not relevant for new tasks
             document.getElementById('headerDeleteBtn').style.display = 'none';
@@ -3309,6 +3398,7 @@
             document.getElementById('taskPriority').value = task.priority;
             document.getElementById('taskAgent').value = task.agent;
             document.getElementById('taskDueDate').value = task.due_date || '';
+            inventory.taskFields(task);
             document.getElementById('headerDeleteBtn').style.display = '';
             document.getElementById('theaterBtn').style.display = '';
             document.getElementById('chatSection').style.display = 'block';
@@ -3413,7 +3503,6 @@
             const resolvedItems = await fetch(`${API}/api/tasks/${taskId}/action-items?resolved=true`).then(r => r.json());
             const archivedItems = await fetch(`${API}/api/tasks/${taskId}/action-items?archived=true`).then(r => r.json());
             const allActiveItems = [...openItems, ...resolvedItems];
-            actionItems[taskId] = openItems; // Keep only open items for bubble count
             
             const section = document.getElementById('actionItemsSection');
             const list = document.getElementById('actionItemsList');
@@ -3738,6 +3827,8 @@
             event.preventDefault();
             
             const saveBtn = document.getElementById('headerSaveBtn');
+            if (saveBtn.classList.contains('saving')) return;
+            document.getElementById('taskSaveError').textContent = '';
             const taskId = document.getElementById('taskId').value;
             const data = {
                 title: document.getElementById('taskTitleInput').value,
@@ -3746,6 +3837,7 @@
                 priority: document.getElementById('taskPriority').value,
                 agent: document.getElementById('taskAgent').value,
                 due_date: document.getElementById('taskDueDate').value || null,
+                ...inventory.assignment(),
             };
             
             // Show spinner
@@ -3753,24 +3845,11 @@
             saveBtn.classList.remove('saved');
             
             try {
-                if (taskId) {
-                    await fetch(`${API}/api/tasks/${taskId}`, {
-                        method: 'PATCH',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(data)
-                    });
-                } else {
-                    await fetch(`${API}/api/tasks`, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify(data)
-                    });
-                    closeModal();
-                }
-                
-                await loadTasks();
-                renderBoard();
-                
+                const result = await inventory.saveTask(taskId, data);
+                if (!taskId) closeModal();
+                else inventory.taskFields(result);
+                await inventory.refresh();
+
                 // Show success confirmation
                 saveBtn.classList.remove('saving');
                 saveBtn.classList.add('saved');
@@ -3781,7 +3860,7 @@
                 }, 1500);
             } catch (error) {
                 saveBtn.classList.remove('saving');
-                console.error('Save failed:', error);
+                document.getElementById('taskSaveError').textContent = error.message;
             }
         }
         
@@ -3809,8 +3888,13 @@
         async function executeDelete() {
             const taskId = document.getElementById('taskId').value;
             if (taskId) {
-                await fetch(`${API}/api/tasks/${taskId}`, { method: 'DELETE' });
                 closeDeleteConfirm();
+                try {
+                    await inventory.deleteTask(taskId);
+                } catch (error) {
+                    document.getElementById('taskSaveError').textContent = error.message;
+                    return;
+                }
                 closeModal();
                 await loadTasks();
                 renderBoard();
@@ -3883,7 +3967,7 @@
             
             // Also trigger the card working animation via API (optimistic)
             if (task && task.agent && task.agent !== 'User' && task.agent !== 'Unassigned') {
-                fetch(`${API}/api/tasks/${taskId}/start-work?agent=${encodeURIComponent(task.agent)}`, { method: 'POST' })
+                inventory.startWork(taskId, task.agent)
                     .catch(() => {}); // Ignore errors, this is optimistic
             }
             
@@ -4421,12 +4505,12 @@
             };
             
             ws.onmessage = async (event) => {
+                if (event.data === 'pong') return;
                 const data = JSON.parse(event.data);
                 console.log('Live update:', data.type);
                 
-                if (data.type === 'task_created' || data.type === 'task_updated' || data.type === 'task_deleted') {
-                    await loadTasks();
-                    renderBoard();
+                if (['inventory_updated', 'task_created', 'task_updated', 'task_deleted'].includes(data.type)) {
+                    await inventory.refresh();
                 }
                 
                 if (data.type === 'comment_added') {
@@ -4875,7 +4959,7 @@
                 }
                 
                 // Also stop the work indicator
-                await fetch(`/api/tasks/${taskId}/stop-work`, { method: 'POST' });
+                await inventory.stopWork(taskId);
                 
                 // Hide chat working indicator
                 hideChatWorkingIndicator();
