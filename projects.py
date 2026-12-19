@@ -179,6 +179,14 @@ def init_projects(conn, project_name, *, before_backfill=None):
     if before_backfill:
         before_backfill(conn)
     if first_run:
+        # Older move requests could clear status. Keep such work open
+        # without changing historical timestamps or known task fields.
+        conn.execute("""UPDATE tasks SET
+            status=CASE WHEN status IS NULL OR trim(status)='' THEN 'Backlog' ELSE status END,
+            description=coalesce(description,''), priority=coalesce(priority,'Medium'),
+            agent=coalesce(agent,'Unassigned')
+            WHERE status IS NULL OR trim(status)='' OR description IS NULL
+               OR priority IS NULL OR agent IS NULL""")
         # Restore unambiguous membership first. Never match on a project or
         # epic title. After this upgrade explicit null assignments stay null.
         conn.execute("""UPDATE tasks SET project_id=(

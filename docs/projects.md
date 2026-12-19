@@ -26,6 +26,7 @@ docker compose up -d taskboard
 | Tasks with explicit membership | Existing links are preserved. A task with only an epic inherits that epic’s parent when available. |
 | Unassigned tasks with a nonblank `board` value | Each distinct board receives a persistent project and epic. The default `tasks` board uses `PROJECT_NAME` for the project name. Other projects use the board label. A supplied mapping takes precedence. |
 | Blank board, no existing link | The task stays unassigned. Use **All boards** to review it. |
+| Missing or blank task status | The task returns to Backlog with its original timestamps. |
 | Later restarts | A migration marker prevents a second automatic assignment. Renames retain the original IDs. |
 
 Automatic board epics follow their tasks. A blocked task takes precedence, an unfinished task keeps the epic open and an entirely completed set marks it done. An explicit status edit switches the epic to manual status. Moving an epic changes the project for its member tasks. Repeated titles never establish identity.

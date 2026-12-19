@@ -265,6 +265,21 @@ class ProjectsTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Invalid projects"):
             app.init_db()
 
+    def test_missing_legacy_status_is_open(self):
+        self.seed(LEGACY + """
+            UPDATE tasks SET status=NULL, description=NULL WHERE id=3;
+            UPDATE tasks SET status=' ' WHERE id=2;
+        """)
+        with TestClient(app.app) as c:
+            rows = {t["id"]: t for t in c.get("/api/tasks?all_boards=true").json()}
+            self.assertEqual(rows[3]["description"], "")
+            self.assertEqual(rows[3]["updated_at"], "2020-01-01")
+            self.assertEqual(rows[1]["status"], "Done")
+            for task_id in (2, 3):
+                self.assertEqual(rows[task_id]["status"], "Backlog")
+                epic = c.get(f"/api/epics/{rows[task_id]['epic_id']}").json()
+                self.assertEqual(epic["status"], "Open")
+
     def test_unassigned_legacy_tasks_and_private_repository_fields(self):
         self.seed(LEGACY + "UPDATE tasks SET board=NULL WHERE id=3;")
         self.enable_sync()
