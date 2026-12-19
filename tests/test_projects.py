@@ -222,3 +222,64 @@ class ProjectsTest(unittest.TestCase):
             app.TASKBOARD_API_KEY = key
             with self.assertRaises(RuntimeError):
                 app.sync_scope()
+
+    def test_generated_id_overflow_rolls_back_backfill_and_writes(self):
+        max_id = 9007199254740991
+        self.seed(LEGACY + f"""
+            CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT);
+            INSERT INTO projects VALUES({max_id}, 'Last safe ID');
+        """)
+        with self.assertRaisesRegex(app.HTTPException, "No safe numeric"):
+            app.init_db()
+        with app.get_db() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) FROM projects").fetchone()[0], 1)
+            self.assertNotIn("epic_id", [r["name"] for r in conn.execute("PRAGMA table_info(tasks)")])
+        self.seed("DELETE FROM tasks;")
+        with TestClient(app.app) as c:
+            self.assertEqual(c.post("/api/projects", json={"name": "Overflow"}).status_code, 409)
+            self.assertEqual(c.post("/api/tasks", json={"title": "Overflow"}).status_code, 409)
+            self.assertEqual(c.get("/api/projects").json()["total"], 1)
+            self.assertEqual(c.get("/api/epics").json()["total"], 0)
+
+    def test_conflicting_links_cannot_adopt_generated_ids(self):
+        self.seed(LEGACY + """
+            ALTER TABLE tasks ADD COLUMN project_id INTEGER;
+            UPDATE tasks SET project_id=1 WHERE id=1;
+        """)
+        with self.assertRaisesRegex(RuntimeError, "conflicting tasks"):
+            app.init_db()
+
+    def test_invalid_legacy_schema_and_oversized_labels_fail_atomically(self):
+        self.seed(LEGACY + """
+            CREATE TABLE epics(id INTEGER PRIMARY KEY, project_id TEXT, title TEXT);
+        """)
+        with self.assertRaisesRegex(RuntimeError, "epics.project_id"):
+            app.init_db()
+        self.seed("DROP TABLE epics; ALTER TABLE tasks ADD COLUMN epic_id TEXT;")
+        with self.assertRaisesRegex(RuntimeError, "tasks.epic_id"):
+            app.init_db()
+        self.seed("ALTER TABLE tasks DROP COLUMN epic_id; CREATE TABLE projects(id INTEGER PRIMARY KEY, name TEXT);")
+        with app.get_db() as conn:
+            conn.execute("INSERT INTO projects VALUES(99,?)", ("😄" * 101,))
+            conn.commit()
+        with self.assertRaisesRegex(RuntimeError, "Invalid projects"):
+            app.init_db()
+
+    def test_unassigned_legacy_tasks_and_private_repository_fields(self):
+        self.seed(LEGACY + "UPDATE tasks SET board=NULL WHERE id=3;")
+        self.enable_sync()
+        with TestClient(app.app) as c:
+            tasks = c.get("/api/tasks?all_boards=true", headers=ADMIN).json()
+            blank = next(t for t in tasks if t["id"] == 3)
+            self.assertIsNone(blank["board"])
+            self.assertIsNone(blank["project_id"])
+            self.assertIsNone(blank["epic_id"])
+            payload = {"name": "Bootstrap", "git_url": "https://git.example/owner/test",
+                       "git_branch": "main", "description": "private"}
+            item = c.post("/api/projects", headers=ADMIN, json=payload).json()
+            for k, value in payload.items():
+                self.assertEqual(item[k], value)
+            shared = c.get(f"/api/projects/{item['id']}", headers=SYNC).json()
+            self.assertEqual(shared["name"], "Bootstrap")
+            self.assertNotIn("git_url", shared)
+            self.assertNotIn("git_branch", shared)

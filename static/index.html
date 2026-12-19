@@ -2716,6 +2716,7 @@
             <div id="epicFields" hidden>
                 <label for="parentProject">Project</label>
                 <select id="parentProject"></select>
+                <p id="moveHint" hidden>Moving this epic also moves its tasks and updates any linked board defaults.</p>
                 <label for="epicStatus">Status</label>
                 <select id="epicStatus"></select>
                 <p id="rollupHint" hidden>Tasks currently set this status. Changing it switches this epic to manual updates.</p>
@@ -3200,7 +3201,8 @@
                 : '';
             
             return `
-                <div class="card" 
+                <div class="card" role="button" tabindex="0"
+                     onkeydown="if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openEditTaskModal(${task.id}); }"
                      draggable="true" 
                      ondragstart="handleDragStart(event, ${task.id})"
                      ondragend="handleDragEnd(event)"

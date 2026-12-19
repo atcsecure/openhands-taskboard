@@ -100,7 +100,7 @@ def seed(conn, catalog):
                 raise ValueError(f"Project ID {p.id} already has a different name")
             continue
         stamp = iso(p.updated)
-        conn.execute("INSERT INTO projects (id, name, created_at, updated_at,description,git_url) VALUES (?,?,?,?,'','')",
+        conn.execute("INSERT INTO projects (id, name, created_at, updated_at,description,git_url,git_branch) VALUES (?,?,?,?,'','','main')",
                      (p.id, p.name, stamp, stamp))
     for e in catalog.epics:
         existing = conn.execute("SELECT project_id,title,status FROM epics WHERE id=?", (e.id,)).fetchone()

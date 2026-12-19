@@ -20,6 +20,17 @@ def now():
     return datetime.now(timezone.utc).isoformat()
 
 
+def _valid_label(value, maximum):
+    # Alloyium bounds JavaScript strings by UTF-16 units.
+    return (isinstance(value, str) and bool(value.strip()) and "\0" not in value
+            and len(value.encode("utf-16-le")) <= 2 * maximum)
+
+
+def _check_generated(identifier):
+    if not 0 < identifier <= MAX_ID:
+        raise HTTPException(409, "No safe numeric catalog IDs remain")
+
+
 def _columns(conn, table):
     return {row["name"]: row for row in conn.execute(f"PRAGMA table_info({table})")}
 
@@ -29,6 +40,8 @@ def _add_columns(conn, table, optional):
     for name, definition in optional.items():
         if name not in columns:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+        elif definition == "INTEGER" and "INT" not in columns[name]["type"].upper():
+            raise RuntimeError(f"Unsupported {table}.{name} schema. Map it to an integer ID first.")
 
 
 def _prepare(conn, table, label, optional):
@@ -42,10 +55,6 @@ def _prepare(conn, table, label, optional):
             or any(c["notnull"] and c["dflt_value"] is None
                    for key, c in cols.items() if key not in {"id", label, *optional})):
         raise RuntimeError(f"Unsupported {table} schema. Back up and map the existing catalog before upgrading.")
-    if conn.execute(f"""SELECT 1 FROM {table}
-                        WHERE id < 1 OR id > ? OR {label} IS NULL OR trim({label}) = '' LIMIT 1""",
-                    (MAX_ID,)).fetchone():
-        raise RuntimeError(f"Invalid existing {table} identities or labels")
     _add_columns(conn, table, optional)
     if table == "epics" and "state" in cols and "status" not in cols:
         conn.execute("UPDATE epics SET status=state WHERE state IS NOT NULL")
@@ -56,6 +65,22 @@ def _prepare(conn, table, label, optional):
                      SET created_at = coalesce(created_at, updated_at, ?),
                          updated_at = coalesce(updated_at, created_at, ?)
                      WHERE created_at IS NULL OR updated_at IS NULL""", (stamp, stamp))
+
+
+def _validate_catalog(conn):
+    for table, column, maximum in (("projects", "name", 200), ("epics", "title", 512)):
+        extras = ", status" if table == "epics" else ""
+        for row in conn.execute(f"SELECT id, {column}, created_at, updated_at{extras} FROM {table}"):
+            if (not 0 < row["id"] <= MAX_ID or not _valid_label(row[column], maximum)
+                    or (table == "epics" and not _valid_label(row["status"], 48))):
+                raise RuntimeError(f"Invalid {table} identity, label or status")
+            for key in ("created_at", "updated_at"):
+                try:
+                    when = datetime.fromisoformat(row[key].replace("Z", "+00:00"))
+                    if when.year < 1970:
+                        raise ValueError
+                except (ValueError, AttributeError, TypeError) as exc:
+                    raise RuntimeError(f"Invalid {table} {key}. Expected an ISO timestamp.") from exc
 
 
 def _install_triggers(conn):
@@ -92,7 +117,7 @@ def board_link(conn, board, project_name, *, historical=False):
     if not board or not board.strip():
         return None, None
     name = project_name if board == "tasks" else board
-    if not name.strip() or len(name.encode("utf-16-le")) > 400 or len(board.encode("utf-16-le")) > 1024:
+    if not _valid_label(name, 200) or not _valid_label(board, 512):
         raise HTTPException(422, "Map this board to a project and epic before importing its tasks")
     created = updated = now()
     if historical:
@@ -105,13 +130,15 @@ def board_link(conn, board, project_name, *, historical=False):
                 return conn.execute("SELECT strftime('%Y-%m-%dT%H:%M:%fZ',?)", (value,)).fetchone()[0]
             created, updated = iso(oldest or latest), iso(latest or oldest)
     project = conn.execute(
-        "INSERT INTO projects(name,created_at,updated_at,description,git_url) VALUES(?,?,?,'','')",
+        "INSERT INTO projects(name,created_at,updated_at,description,git_url,git_branch) VALUES(?,?,?,'','','main')",
         (name, created, updated)
     ).lastrowid
     epic = conn.execute(
         """INSERT INTO epics(project_id,title,created_at,updated_at,status,description,priority,tags)
            VALUES(?,?,?,?,'Open','','Medium','[]')""", (project, board, created, updated)
     ).lastrowid
+    _check_generated(project)
+    _check_generated(epic)
     conn.execute("INSERT INTO taskboard_board_links(board,project_id,epic_id,rollup) VALUES(?,?,?,1)",
                  (board, project, epic))
     return project, epic
@@ -121,7 +148,9 @@ def init_projects(conn, project_name, *, before_backfill=None):
     """Called inside init_db's single write transaction, including operator import."""
     if not conn.in_transaction:
         raise RuntimeError("Project migration requires a transaction")
-    if not {"id", "title", "status", "created_at", "updated_at"} <= _columns(conn, "tasks").keys():
+    columns = _columns(conn, "tasks")
+    if (not {"id", "title", "status", "created_at", "updated_at"} <= columns.keys()
+            or columns["id"]["type"].upper() != "INTEGER" or not columns["id"]["pk"]):
         raise RuntimeError("Unsupported tasks schema. Map existing fields before upgrading.")
     _add_columns(conn, "tasks", {
         "description": "TEXT DEFAULT ''", "priority": "TEXT DEFAULT 'Medium'",
@@ -130,7 +159,7 @@ def init_projects(conn, project_name, *, before_backfill=None):
         "project_id": "INTEGER", "epic_id": "INTEGER",
     })
     common = {"created_at": "TEXT", "updated_at": "TEXT", "description": "TEXT DEFAULT ''"}
-    _prepare(conn, "projects", "name", {**common, "git_url": "TEXT DEFAULT ''"})
+    _prepare(conn, "projects", "name", {**common, "git_url": "TEXT DEFAULT ''", "git_branch": "TEXT DEFAULT 'main'"})
     _prepare(conn, "epics", "title", {
         **common, "project_id": "INTEGER", "status": "TEXT DEFAULT 'Open'",
         "priority": "TEXT DEFAULT 'Medium'", "owner": "TEXT", "tags": "TEXT DEFAULT '[]'",
@@ -155,14 +184,8 @@ def init_projects(conn, project_name, *, before_backfill=None):
         conn.execute("""UPDATE tasks SET project_id=(
             SELECT project_id FROM epics WHERE id=tasks.epic_id
         ) WHERE project_id IS NULL AND epic_id IS NOT NULL""")
-        boards = conn.execute("""SELECT DISTINCT board FROM tasks
-            WHERE project_id IS NULL AND epic_id IS NULL AND trim(board) != '' ORDER BY board""").fetchall()
-        for row in boards:
-            board = row["board"]
-            project, epic = board_link(conn, board, project_name, historical=True)
-            conn.execute("""UPDATE tasks SET project_id=?, epic_id=?
-                            WHERE board=? AND project_id IS NULL AND epic_id IS NULL""", (project, epic, board))
-        conn.execute("INSERT INTO taskboard_inventory VALUES(1,lower(hex(randomblob(16))))")
+    # Validate existing and explicitly seeded links BEFORE allocating new IDs.
+    # An orphan must never silently adopt a newly generated parent.
     if conn.execute("""SELECT 1 FROM epics e LEFT JOIN projects p ON p.id=e.project_id
                        WHERE e.project_id IS NOT NULL AND p.id IS NULL LIMIT 1""").fetchone():
         raise RuntimeError("Existing epic refers to a missing project")
@@ -173,6 +196,16 @@ def init_projects(conn, project_name, *, before_backfill=None):
                             OR (t.epic_id IS NOT NULL AND (e.id IS NULL OR e.project_id IS NOT t.project_id))
                             LIMIT 1""").fetchone():
             raise RuntimeError(f"Invalid or conflicting {table} project and epic assignments")
+    if first_run:
+        boards = conn.execute("""SELECT DISTINCT board FROM tasks
+            WHERE project_id IS NULL AND epic_id IS NULL AND trim(board) != '' ORDER BY board""").fetchall()
+        for row in boards:
+            board = row["board"]
+            project, epic = board_link(conn, board, project_name, historical=True)
+            conn.execute("""UPDATE tasks SET project_id=?, epic_id=?
+                            WHERE board=? AND project_id IS NULL AND epic_id IS NULL""", (project, epic, board))
+        conn.execute("INSERT INTO taskboard_inventory VALUES(1,lower(hex(randomblob(16))))")
+    _validate_catalog(conn)
     _install_triggers(conn)
 
 
@@ -212,7 +245,7 @@ def _select(conn, table, *, private=False, where="", args=(), limit=-1, offset=0
     columns = PROJECT if table == "projects" else EPIC
     if private:
         if table == "projects":
-            columns += ", description, git_url"
+            columns += ", description, git_url, git_branch"
         else:
             columns += """, description, owner, priority, tags,
                 EXISTS (SELECT 1 FROM taskboard_board_links
@@ -266,8 +299,8 @@ class _Payload(BaseModel):
         if any(v is None and k not in ("project_id", "owner") for k, v in data.items()):
             raise HTTPException(422, "A non-null value is required")
         for key, maximum in (("name", 200), ("title", 512), ("status", 48)):
-            if key in data and len(data[key].encode("utf-16-le")) > 2 * maximum:
-                raise HTTPException(422, f"{key} is too long")
+            if key in data and not _valid_label(data[key], maximum):
+                raise HTTPException(422, f"Invalid {key}")
         if "tags" in data:
             data["tags"] = json.dumps(data["tags"])
         return data
@@ -277,6 +310,7 @@ class ProjectEdit(_Payload):
     name: _label(200) | None = None
     description: str = Field(default="", max_length=8000)
     git_url: str = Field(default="", max_length=2048)
+    git_branch: _label(255) = "main"
 
 
 class ProjectCreate(ProjectEdit):
@@ -312,6 +346,7 @@ def _write(conn, table, payload, record_id=None):
         placeholders = ", ".join("?" for _ in fields)
         record_id = conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({placeholders})",
                                  tuple(fields.values())).lastrowid
+        _check_generated(record_id)
     else:
         assignments = ", ".join(f"{key}=?" for key in fields)
         result = conn.execute(f"UPDATE {table} SET {assignments} WHERE id=?", (*fields.values(), record_id))

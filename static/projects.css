@@ -6,6 +6,25 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 .header .command-bar-preview { min-width: 0; }
 .board { flex: 1; min-height: 0; padding-top: 1rem; }
 .column { max-height: 100%; }
+@media (min-width: 1300px) {
+    .column { flex: 1 0 235px; min-width: 235px; }
+    .column-header { padding: 1rem .8rem; }
+}
+.card-title { overflow-wrap: anywhere; line-height: 1.3; }
+.card .tag { padding: .2rem .45rem; }
+.card .priority-Critical, .card .agent-Security-Auditor { color: #ffb4b4; background: #512735; }
+.card .priority-High { color: #ffc487; background: #493128; }
+.card .priority-Medium { color: #f5d974; background: #43402c; }
+.card .priority-Low, .card .agent-User { color: #8de3b4; background: #1a4138; }
+.card .agent-Jarvis { color: #85defb; background: #1a3f59; }
+.card .agent-Architect { color: #c8b7ff; background: #372f5b; }
+.card .agent-Code-Reviewer { color: #93f1e3; background: #154344; }
+.card .agent-UX-Manager { color: #fcb2df; background: #4f2c4c; }
+.card .agent-Unassigned { color: #cbd5e1; background: #334155; }
+.card:focus-visible { outline: 2px solid var(--accent-hover); }
+.modal-header-actions { align-items: center; --success: #5eeabb; --danger: #fca5a5; }
+.modal-header-actions .header-save-btn { color: var(--success); }
+.modal-header-actions .header-save-btn svg { vertical-align: middle; }
 .card-scope {
     margin: .4rem 0 .65rem;
     font-size: .76rem;
@@ -95,7 +114,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 .scope-dialog footer { margin-top: 1.3rem; justify-content: flex-end; gap: .65rem; }
 .scope-dialog header button { font-size: 1.5rem; color: var(--text-muted); padding: 0 .4rem; }
 .scope-dialog h2 { font-size: 1.2rem; }
-.scope-dialog label, .scope-dialog p {
+.scope-dialog label, .scope-dialog p:not([hidden]) {
     display: block;
     margin: 1rem 0 .4rem;
     font-size: .86rem;
@@ -127,7 +146,7 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 #scopeResults button[aria-pressed="true"] { color: #85e9fd; background: #133b50; }
 #scopeResults small { display: block; color: #b1c7d9; font-size: .8rem; margin-top: .24rem; }
 
-@media (max-width: 1400px) {
+@media (max-width: 1490px) {
     .agent-legend { display: none; }
 }
 @media (max-width: 880px) {
@@ -144,8 +163,9 @@ body { display: flex; flex-direction: column; height: 100dvh; }
 @media (max-width: 600px) {
     .header h1 { font-size: 1rem; }
     .header-actions { display: contents; }
-    .header .help-btn { order: 4; }
-    .header .command-bar { order: 3; flex: 1; }
+    .header .help-btn { order: 2; }
+    .header .command-bar { order: 3; flex: 0 0 auto; }
+    .header .command-bar-preview { display: none; }
     .header .command-bar-collapsed { padding: .35rem .6rem; gap: .4rem; }
     .header .filter-select { order: 2; flex: 1 0 36%; min-width: 0; }
     .header .btn { order: 1; }

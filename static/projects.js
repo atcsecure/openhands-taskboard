@@ -13,13 +13,16 @@ const inventory = (() => {
 
     async function request(path, method = 'GET', body) {
         const headers = { Accept: 'application/json' };
-        if (key) headers.Authorization = 'Bearer ' + key;
+        const credential = key;
+        if (credential) headers.Authorization = 'Bearer ' + credential;
         if (body) headers['Content-Type'] = 'application/json';
         const response = await fetch('/api/' + path, {
             method, headers, redirect: 'error', cache: 'no-store',
             body: body && JSON.stringify(body)
         });
         if (response.status === 401 || response.status === 403) {
+            // A late response to an earlier request must not invalidate a newer key.
+            if (credential !== key) throw new Error('Board access has changed. Retry.');
             if (key) el('loginError').textContent = 'Access denied. Check your interactive key and board access.';
             key = '';
             if (!login.open) login.showModal();
@@ -112,8 +115,11 @@ const inventory = (() => {
     }
 
     function cardLabel(task) {
-        const parts = [projectName(task.project_id)];
+        // Show the details that vary across cards rather than repeating the scope.
+        if (selectedEpic !== null) return '#' + task.id + ' · ' + (task.board || 'Default board');
+        const parts = typeof scope === 'number' ? [] : [projectName(task.project_id)];
         if (task.epic_id != null) parts.push(epicName(task.epic_id));
+        else if (typeof scope === 'number') parts.push('No epic');
         if (task.board && task.board !== 'tasks') parts.push(task.board);
         return parts.join(' / ');
     }
@@ -206,6 +212,10 @@ const inventory = (() => {
         if (!project) {
             projectOptions(el('parentProject'), item ? item.project_id : projects.get(scope)?.id);
             el('rollupHint').hidden = !item?.auto_status;
+            el('moveHint').hidden = true;
+            el('parentProject').onchange = event => {
+                el('moveHint').hidden = !item || (Number(event.target.value) || null) === item.project_id;
+            };
             const statuses = new Set(['Open', ...config.statuses]);
             if (item) statuses.add(item.status);
             el('epicStatus').replaceChildren(...Array.from(statuses, name => new Option(name, name)));
@@ -268,15 +278,14 @@ const inventory = (() => {
         el('taskSaveError').textContent = '';
         projectOptions(el('taskProject'), task ? task.project_id : scope === 'all' ? null : scope, !task && scope === 'default');
         epicOptions(task ? task.epic_id : selectedEpic);
-        originalAssignment = task && { project_id: task.project_id, epic_id: task.epic_id };
+        originalAssignment = task && [el('taskProject').value, el('taskEpic').value];
     }
 
     function assignment() {
         if (el('taskProject').value === 'default') return {};
-        const project_id = Number(el('taskProject').value) || null;
-        const epic_id = Number(el('taskEpic').value) || null;
-        if (originalAssignment && originalAssignment.project_id === project_id && originalAssignment.epic_id === epic_id) return {};
-        return { project_id, epic_id };
+        const project = el('taskProject').value, epic = el('taskEpic').value;
+        if (originalAssignment && originalAssignment[0] === project && originalAssignment[1] === epic) return {};
+        return { project_id: Number(project) || null, epic_id: Number(epic) || null };
     }
 
     document.querySelectorAll('[data-dismiss]').forEach(button => {

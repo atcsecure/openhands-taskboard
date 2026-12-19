@@ -9,6 +9,8 @@ A real-time Kanban board designed for **multi-agent AI workflows** with [OpenCla
 
 Organize tasks across boards, search projects and epics by name or number, and see what is blocked. [Alloyium](https://github.com/Alloyium-ai/alloyium) can read a private snapshot or refresh an approved inventory over HTTPS. Project history and Atlas handoffs stay in the workspace.
 
+![Ten tasks in the Northstar import recovery epic across five statuses](docs/taskboard-projects.png)
+
 **Upgrading an existing board?** [Preview the migration](docs/projects.md#upgrade-an-existing-board) before starting the new image. Existing IDs are preserved. If you keep a separate catalog, supply its IDs before startup assigns each unmapped board a project and epic.
 
 [Upgrade and import](docs/projects.md) · [Connect Alloyium](docs/projects.md#enable-the-https-reader) · [API contract](docs/projects.md#http-contract)

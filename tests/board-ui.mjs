@@ -83,12 +83,14 @@ uvicorn.run('app:app', host='127.0.0.1', port=0, access_log=False)
     await visible('Local task');
     assert.equal(await page.getByText('Remote task').count(), 0);
     assert(await fits());
+    await page.setViewportSize({ width: 1366, height: 768 });
+    assert(await field('board').evaluate(board => board.scrollWidth <= board.clientWidth));
     await choice('Project', '#102', /Existing project.*#102/);
     await visible('0 tasks');
     await button('Edit project').click();
     await field('scopeName').fill('Release review');
     await button('Save changes').click();
-    await visible('Release review · #102');
+    await field('projectName').filter({ hasText: 'Release review · #102' }).waitFor();
     await choice('Project', 'All boards', /All boards/);
     await visible('Remote task');
     await choice('Epic', 'Old release', /Old release.*Done/);
@@ -107,6 +109,15 @@ uvicorn.run('app:app', host='127.0.0.1', port=0, access_log=False)
     await visible('Blocked · 1 task · 1 blocked');
     await page.locator('#taskModal [title="Close"]').click();
 
+
+    await page.locator('.card').dragTo(page.locator('[data-status="Done"] .column-cards'));
+    await visible('Done · 1 task');
+    await button('Edit epic').click();
+    await field('parentProject').selectOption('102');
+    await field('moveHint').waitFor();
+    await button('Save changes').click();
+    await field('projectName').filter({ hasText: 'Release review · #102' }).waitFor();
+    await visible('Remote task');
     await button('New project').click();
     await field('scopeName').fill('Release review');
     await button('Create project').click();
@@ -115,6 +126,8 @@ uvicorn.run('app:app', host='127.0.0.1', port=0, access_log=False)
     assert.match(created, /^Release review · #\d+$/);
     assert.notEqual(created, 'Release review · #102');
     await button('New epic').click();
+    assert(await field('rollupHint').isHidden());
+    assert(await field('moveHint').isHidden());
     await field('scopeName').fill('Test <JSON> & review');
     await button('Create epic').click();
     await field('epicName').filter({ hasText: 'Test <JSON> & review' }).waitFor();
@@ -122,6 +135,11 @@ uvicorn.run('app:app', host='127.0.0.1', port=0, access_log=False)
     assert.equal(await field('taskProject').locator('option:checked').textContent(), created);
     assert.match(await field('taskEpic').locator('option:checked').textContent(), /Test <JSON> & review/);
     await field('taskTitleInput').fill('Review changelog');
+    await page.route('**/api/tasks', route =>
+        route.fulfill({ status: 422, json: { detail: 'Unknown epic' } }), { times: 1 });
+    await field('headerSaveBtn').click();
+    await visible('Unknown epic');
+    assert.equal(await field('taskTitleInput').inputValue(), 'Review changelog');
     await saveTask();
     await visible('Review changelog');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -143,7 +161,7 @@ uvicorn.run('app:app', host='127.0.0.1', port=0, access_log=False)
     console.log('PASS Taskboard upgrade, filters, catalog edits, status rollup, assignment, mobile and interactive sign-in');
 } finally {
     await browser?.close();
-    if (server && server.exitCode === null) {
+    if (server?.pid && server.exitCode === null && server.signalCode === null) {
         const stopped = once(server, 'exit');
         server.kill();
         await stopped;

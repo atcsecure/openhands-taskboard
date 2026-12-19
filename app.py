@@ -803,7 +803,7 @@ class Task(BaseModel):
     due_date: Optional[str]
     created_at: str
     updated_at: str
-    board: str
+    board: str | None
     source_file: Optional[str] = None
     source_ref: Optional[str] = None
     project_id: projects.ID | None = None
